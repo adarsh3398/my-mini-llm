@@ -3,17 +3,12 @@ import torch
 import torch.nn as nn
 from torch.nn import functional as F
 
-# 1. Hyperparameters (MUST match what you used during training in Phase 4)
-block_size = 64
-n_embd = 128
-n_head = 4
-n_layer = 4
 dropout = 0.1
 device = "cuda" if torch.cuda.is_available() else "cpu"
 
-# 2. Model Architecture (from Phase 3)
+
 class Head(nn.Module):
-    def __init__(self, head_size):
+    def __init__(self, n_embd, head_size, block_size):
         super().__init__()
         self.key = nn.Linear(n_embd, head_size, bias=False)
         self.query = nn.Linear(n_embd, head_size, bias=False)
@@ -34,9 +29,9 @@ class Head(nn.Module):
 
 
 class MultiHeadAttention(nn.Module):
-    def __init__(self, num_heads, head_size):
+    def __init__(self, n_embd, num_heads, head_size, block_size):
         super().__init__()
-        self.heads = nn.ModuleList([Head(head_size) for _ in range(num_heads)])
+        self.heads = nn.ModuleList([Head(n_embd, head_size, block_size) for _ in range(num_heads)])
         self.proj = nn.Linear(n_embd, n_embd)
         self.dropout = nn.Dropout(dropout)
 
@@ -60,10 +55,10 @@ class FeedForward(nn.Module):
 
 
 class Block(nn.Module):
-    def __init__(self, n_embd, n_head):
+    def __init__(self, n_embd, n_head, block_size):
         super().__init__()
         head_size = n_embd // n_head
-        self.sa = MultiHeadAttention(n_head, head_size)
+        self.sa = MultiHeadAttention(n_embd, n_head, head_size, block_size)
         self.ffwd = FeedForward(n_embd)
         self.ln1 = nn.LayerNorm(n_embd)
         self.ln2 = nn.LayerNorm(n_embd)
@@ -75,11 +70,12 @@ class Block(nn.Module):
 
 
 class MiniGPT(nn.Module):
-    def __init__(self, vocab_size):
+    def __init__(self, vocab_size, block_size, n_embd, n_head, n_layer):
         super().__init__()
+        self.block_size = block_size
         self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
         self.position_embedding_table = nn.Embedding(block_size, n_embd)
-        self.blocks = nn.Sequential(*[Block(n_embd, n_head) for _ in range(n_layer)])
+        self.blocks = nn.Sequential(*[Block(n_embd, n_head, block_size) for _ in range(n_layer)])
         self.ln_f = nn.LayerNorm(n_embd)
         self.lm_head = nn.Linear(n_embd, vocab_size)
 
@@ -99,7 +95,6 @@ class MiniGPT(nn.Module):
         return logits, loss
 
 
-# 3. Load Checkpoint & Cache in Memory
 @st.cache_resource
 def load_model():
     ckpt = torch.load("minigpt.pt", map_location=device, weights_only=False)
@@ -107,7 +102,6 @@ def load_model():
     stoi = {ch: i for i, ch in enumerate(chars)}
     itos = {i: ch for i, ch in enumerate(chars)}
 
-    # Auto-detect the weights key used when saving in Phase 4
     state_dict = (
         ckpt.get("model_state_dict")
         or ckpt.get("model")
@@ -115,12 +109,22 @@ def load_model():
         or ckpt.get("weights")
     )
     if state_dict is None:
-        raise KeyError(f"Could not find model weights. Available keys: {list(ckpt.keys())}")
+        return None, None, None, f"Could not find weights. Keys: {list(ckpt.keys())}"
 
-    model = MiniGPT(len(chars)).to(device)
-    model.load_state_dict(state_dict)
-    model.eval()
-    return model, stoi, itos
+    # Auto-infer hyperparameters from the saved tensors
+    try:
+        n_embd = state_dict["token_embedding_table.weight"].shape[1]
+        block_size = state_dict["position_embedding_table.weight"].shape[0]
+        n_layer = max(int(k.split(".")[1]) for k in state_dict if k.startswith("blocks.")) + 1
+        n_head = max(int(k.split(".")[4]) for k in state_dict if k.startswith("blocks.0.sa.heads.")) + 1
+
+        model = MiniGPT(len(chars), block_size, n_embd, n_head, n_layer).to(device)
+        model.load_state_dict(state_dict)
+        model.eval()
+        return model, stoi, itos, None
+    except Exception as e:
+        saved_keys = list(state_dict.keys())[:10]
+        return None, None, None, f"{type(e).__name__}: {e}\n\nFirst 10 saved keys: {saved_keys}"
 
 
 @torch.no_grad()
@@ -131,7 +135,7 @@ def generate_text(model, stoi, itos, prompt, max_new_tokens=200, temperature=0.8
     idx = torch.tensor([encoded], dtype=torch.long, device=device)
 
     for _ in range(max_new_tokens):
-        idx_cond = idx[:, -block_size:]
+        idx_cond = idx[:, -model.block_size:]
         logits, _ = model(idx_cond)
         logits = logits[:, -1, :] / max(temperature, 1e-5)
 
@@ -146,12 +150,15 @@ def generate_text(model, stoi, itos, prompt, max_new_tokens=200, temperature=0.8
     return "".join([itos[i] for i in idx[0].tolist()])
 
 
-# 4. Streamlit Web UI
 st.set_page_config(page_title="My Mini-LLM", page_icon="🤖")
 st.title("🤖 My Mini-LLM")
 st.write("A tiny GPT language model built from scratch in PyTorch.")
 
-model, stoi, itos = load_model()
+model, stoi, itos, error = load_model()
+if error:
+    st.error("Model failed to load:")
+    st.code(error)
+    st.stop()
 
 prompt = st.text_area("Enter a starting prompt:", value="ROMEO:\n", height=100)
 col1, col2 = st.columns(2)
