@@ -1,3 +1,4 @@
+import os
 import streamlit as st
 import torch
 import torch.nn as nn
@@ -97,32 +98,29 @@ class MiniGPT(nn.Module):
 
 @st.cache_resource
 def load_model():
-    ckpt = torch.load("minigpt.pt", map_location=device, weights_only=False)
-    chars = ckpt["chars"]
-    stoi = {ch: i for i, ch in enumerate(chars)}
-    itos = {i: ch for i, ch in enumerate(chars)}
+    if not os.path.exists("minigpt.pt"):
+        return None, None, None, f"minigpt.pt not found. Files in folder: {os.listdir('.')}"
 
-    state_dict = (
-        ckpt.get("model_state_dict")
-        or ckpt.get("model")
-        or ckpt.get("state_dict")
-        or ckpt.get("weights")
-    )
-    if state_dict is None:
-        return None, None, None, f"Could not find weights. Keys: {list(ckpt.keys())}"
-
+    file_size = os.path.getsize("minigpt.pt")
     try:
-        n_embd = state_dict["token_emb.weight"].shape[1]
-        block_size = state_dict["pos_emb.weight"].shape[0]
-        n_layer = max(int(k.split(".")[1]) for k in state_dict if k.startswith("blocks.")) + 1
-        n_head = max(int(k.split(".")[4]) for k in state_dict if k.startswith("blocks.0.sa.heads.")) + 1
+        ckpt = torch.load("minigpt.pt", map_location=device, weights_only=False)
+        chars = ckpt["chars"]
+        stoi = {ch: i for i, ch in enumerate(chars)}
+        itos = {i: ch for i, ch in enumerate(chars)}
+        cfg = ckpt["config"]
 
-        model = MiniGPT(len(chars), block_size, n_embd, n_head, n_layer).to(device)
-        model.load_state_dict(state_dict)
+        model = MiniGPT(
+            vocab_size=len(chars),
+            block_size=cfg["block_size"],
+            n_embd=cfg["n_embd"],
+            n_head=cfg["n_head"],
+            n_layer=cfg["n_layer"],
+        ).to(device)
+        model.load_state_dict(ckpt["model_state_dict"])
         model.eval()
         return model, stoi, itos, None
     except Exception as e:
-        return None, None, None, f"{type(e).__name__}: {e}\n\nAll saved keys: {list(state_dict.keys())}"
+        return None, None, None, f"File size: {file_size} bytes\n{type(e).__name__}: {e}"
 
 
 @torch.no_grad()
@@ -148,6 +146,7 @@ def generate_text(model, stoi, itos, prompt, max_new_tokens=200, temperature=0.8
     return "".join([itos[i] for i in idx[0].tolist()])
 
 
+# Streamlit UI
 st.set_page_config(page_title="My Mini-LLM", page_icon="🤖")
 st.title("🤖 My Mini-LLM")
 st.write("A tiny GPT language model built from scratch in PyTorch.")
