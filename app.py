@@ -73,16 +73,16 @@ class MiniGPT(nn.Module):
     def __init__(self, vocab_size, block_size, n_embd, n_head, n_layer):
         super().__init__()
         self.block_size = block_size
-        self.token_embedding_table = nn.Embedding(vocab_size, n_embd)
-        self.position_embedding_table = nn.Embedding(block_size, n_embd)
+        self.token_emb = nn.Embedding(vocab_size, n_embd)
+        self.pos_emb = nn.Embedding(block_size, n_embd)
         self.blocks = nn.Sequential(*[Block(n_embd, n_head, block_size) for _ in range(n_layer)])
         self.ln_f = nn.LayerNorm(n_embd)
         self.lm_head = nn.Linear(n_embd, vocab_size)
 
     def forward(self, idx, targets=None):
         B, T = idx.shape
-        tok_emb = self.token_embedding_table(idx)
-        pos_emb = self.position_embedding_table(torch.arange(T, device=idx.device))
+        tok_emb = self.token_emb(idx)
+        pos_emb = self.pos_emb(torch.arange(T, device=idx.device))
         x = tok_emb + pos_emb
         x = self.blocks(x)
         x = self.ln_f(x)
@@ -111,10 +111,9 @@ def load_model():
     if state_dict is None:
         return None, None, None, f"Could not find weights. Keys: {list(ckpt.keys())}"
 
-    # Auto-infer hyperparameters from the saved tensors
     try:
-        n_embd = state_dict["token_embedding_table.weight"].shape[1]
-        block_size = state_dict["position_embedding_table.weight"].shape[0]
+        n_embd = state_dict["token_emb.weight"].shape[1]
+        block_size = state_dict["pos_emb.weight"].shape[0]
         n_layer = max(int(k.split(".")[1]) for k in state_dict if k.startswith("blocks.")) + 1
         n_head = max(int(k.split(".")[4]) for k in state_dict if k.startswith("blocks.0.sa.heads.")) + 1
 
@@ -123,8 +122,7 @@ def load_model():
         model.eval()
         return model, stoi, itos, None
     except Exception as e:
-        saved_keys = list(state_dict.keys())[:10]
-        return None, None, None, f"{type(e).__name__}: {e}\n\nFirst 10 saved keys: {saved_keys}"
+        return None, None, None, f"{type(e).__name__}: {e}\n\nAll saved keys: {list(state_dict.keys())}"
 
 
 @torch.no_grad()
