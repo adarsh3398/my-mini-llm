@@ -107,8 +107,18 @@ def load_model():
     stoi = {ch: i for i, ch in enumerate(chars)}
     itos = {i: ch for i, ch in enumerate(chars)}
 
+    # Auto-detect the weights key used when saving in Phase 4
+    state_dict = (
+        ckpt.get("model_state_dict")
+        or ckpt.get("model")
+        or ckpt.get("state_dict")
+        or ckpt.get("weights")
+    )
+    if state_dict is None:
+        raise KeyError(f"Could not find model weights. Available keys: {list(ckpt.keys())}")
+
     model = MiniGPT(len(chars)).to(device)
-    model.load_state_dict(ckpt["model_state_dict"])
+    model.load_state_dict(state_dict)
     model.eval()
     return model, stoi, itos
 
